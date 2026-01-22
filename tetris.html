@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>ブラウザテトリス</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    body {
+      background: #111;
+      color: #eee;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      margin: 0;
+      padding: 10px 0 60px;
+      box-sizing: border-box;
+    }
+    #game-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    #game {
+      border: 2px solid #555;
+      background: #000;
+      touch-action: none; /* スクロール誤動作防止 */
+    }
+    #info {
+      margin-top: 10px;
+      text-align: center;
+      font-size: 14px;
+    }
+    #controls {
+      position: fixed;
+      bottom: 5px;
+      left: 0;
+      right: 0;
+      display: flex;
+      justify-content: center;
+      gap: 8px;
+      padding: 5px 10px;
+      box-sizing: border-box;
+    }
+    .btn {
+      flex: 1;
+      max-width: 90px;
+      padding: 8px 4px;
+      font-size: 12px;
+      border-radius: 6px;
+      border: 1px solid #555;
+      background: #222;
+      color: #eee;
+      text-align: center;
+      user-select: none;
+    }
+    .btn:active {
+      background: #444;
+    }
+
+    /* PC ではボタンを少し小さく */
+    @media (min-width: 768px) {
+      #controls {
+        max-width: 480px;
+        margin: 0 auto;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="game-container">
+    <canvas id="game" width="240" height="480"></canvas>
+    <div id="info">
+      <div>PC：← → 移動　↓ 早く落とす　Space 回転／再スタート　↑ 一時停止/再開</div>
+      <div>スマホ：下のボタンで操作</div>
+      <div>スコア：<span id="score">0</span></div>
+    </div>
+  </div>
+
+  <!-- スマホ用ボタン -->
+  <div id="controls">
+    <div class="btn" id="btn-left">← 左</div>
+    <div class="btn" id="btn-rotate">⟳ 回転</div>
+    <div class="btn" id="btn-right">→ 右</div>
+    <div class="btn" id="btn-down">↓ 落下</div>
+    <div class="btn" id="btn-pause">⏯ 一時停止</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+
+    const COLS = 10;
+    const ROWS = 20;
+    const BLOCK_SIZE = 24; // 論理サイズ（描画用）
+
+    // 実際のキャンバスサイズ
+    canvas.width = COLS * BLOCK_SIZE;
+    canvas.height = ROWS * BLOCK_SIZE;
+
+    // 画面幅に合わせて見た目のサイズを縮小（レスポンシブ）
+    function resizeCanvas() {
+      const maxWidth = Math.min(window.innerWidth - 20, 320); // スマホで少し余白
+      const scale = maxWidth / (COLS * BLOCK_SIZE);
+      canvas.style.width = (COLS * BLOCK_SIZE * scale) + 'px';
+      canvas.style.height = (ROWS * BLOCK_SIZE * scale) + 'px';
+    }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // 盤面
+    const board = [];
+    for (let r = 0; r < ROWS; r++) {
+      board[r] = new Array(COLS).fill(0);
+    }
+
+    // テトリミノの形
+    const SHAPES = {
+      I: [
+        [0,0,0,0],
+        [1,1,1,1],
+        [0,0,0,0],
+        [0,0,0,0]
+      ],
+      O: [
+        [1,1],
+        [1,1]
+      ],
+      T: [
+        [0,1,0],
+        [1,1,1],
+        [0,0,0]
+      ],
+      S: [
+        [0,1,1],
+        [1,1,0],
+        [0,0,0]
+      ],
+      Z: [
+        [1,1,0],
+        [0,1,1],
+        [0,0,0]
+      ],
+      J: [
+        [1,0,0],
+        [1,1,1],
+        [0,0,0]
+      ],
+      L: [
+        [0,0,1],
+        [1,1,1],
+        [0,0,0]
+      ]
+    };
+
+    // 色
+    const COLORS = {
+      0: '#000000',
+      1: '#00f0f0', // I
+      2: '#f0f000', // O
+      3: '#a000f0', // T
+      4: '#00f000', // S
+      5: '#f00000', // Z
+      6: '#0000f0', // J
+      7: '#f0a000'  // L
+    };
+
+    const TYPES = ['I','O','T','S','Z','J','L'];
+
+    let current = null;
+    let currentX = 0;
+    let currentY = 0;
+    let currentColorId = 1;
+    let dropInterval = 500; // ms
+    let lastDropTime = 0;
+    let score = 0;
+    let gameOver = false;
+    let paused = false; // 一時停止フラグ
+
+    // ゲーム状態を初期化
+    function resetGame() {
+      for (let r = 0; r < ROWS; r++) {
+        board[r].fill(0);
+      }
+      score = 0;
+      scoreEl.textContent = score;
+      gameOver = false;
+      paused = false;
+      current = null;
+      currentX = 0;
+      currentY = 0;
+      lastDropTime = performance.now();
+    }
+
+    function newPiece() {
+      const type = TYPES[Math.floor(Math.random() * TYPES.length)];
+      const shape = SHAPES[type].map(row => row.slice());
+      current = shape;
+      currentColorId = TYPES.indexOf(type) + 1;
+      currentX = Math.floor(COLS / 2) - Math.ceil(current[0].length / 2);
+      currentY = 0;
+
+      if (collision(0, 0, current)) {
+        gameOver = true;
+      }
+    }
+
+    function collision(offsetX, offsetY, shape) {
+      const x = currentX + offsetX;
+      const y = currentY + offsetY;
+      for (let r = 0; r < shape.length; r++) {
+        for (let c = 0; c < shape[r].length; c++) {
+          if (!shape[r][c]) continue;
+          const newX = x + c;
+          const newY = y + r;
+          if (newX < 0 || newX >= COLS || newY >= ROWS) {
+            return true;
+          }
+          if (newY >= 0 && board[newY][newX]) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function merge() {
+      for (let r = 0; r < current.length; r++) {
+        for (let c = 0; c < current[r].length; c++) {
+          if (current[r][c]) {
+            const y = currentY + r;
+            const x = currentX + c;
+            if (y >= 0) {
+              board[y][x] = currentColorId;
+            }
+          }
+        }
+      }
+    }
+
+    function rotate(matrix) {
+      const N = matrix.length;
+      const result = [];
+      for (let r = 0; r < N; r++) {
+        result[r] = [];
+        for (let c = 0; c < N; c++) {
+          result[r][c] = matrix[N - c - 1][r];
+        }
+      }
+      return result;
+    }
+
+    function clearLines() {
+      let lines = 0;
+      for (let r = ROWS - 1; r >= 0; r--) {
+        if (board[r].every(v => v !== 0)) {
+          board.splice(r, 1);
+          board.unshift(new Array(COLS).fill(0));
+          lines++;
+          r++;
+        }
+      }
+      if (lines > 0) {
+        const addScore = [0, 100, 300, 500, 800][lines];
+        score += addScore;
+        scoreEl.textContent = score;
+      }
+    }
+
+    function drawBlock(x, y, colorId) {
+      ctx.fillStyle = COLORS[colorId];
+      ctx.fillRect(x * BLOCK_SIZE, y * BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+      ctx.strokeStyle = '#222';
+      ctx.strokeRect(x * BLOCK_SIZE, y * BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+    }
+
+    function drawBoard() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      // 盤面
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          if (board[r][c]) {
+            drawBlock(c, r, board[r][c]);
+          } else {
+            ctx.fillStyle = '#000';
+            ctx.fillRect(c * BLOCK_SIZE, r * BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+            ctx.strokeStyle = '#111';
+            ctx.strokeRect(c * BLOCK_SIZE, r * BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+          }
+        }
+      }
+      // 現在のピース
+      if (current) {
+        for (let r = 0; r < current.length; r++) {
+          for (let c = 0; c < current[r].length; c++) {
+            if (current[r][c]) {
+              const x = currentX + c;
+              const y = currentY + r;
+              if (y >= 0) {
+                drawBlock(x, y, currentColorId);
+              }
+            }
+          }
+        }
+      }
+
+      // ゲームオーバー表示
+      if (gameOver) {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)';
+        ctx.fillRect(0, canvas.height / 2 - 40, canvas.width, 80);
+        ctx.fillStyle = '#fff';
+        ctx.textAlign = 'center';
+        ctx.font = '16px sans-serif';
+        ctx.fillText('GAME OVER', canvas.width / 2, canvas.height / 2 - 5);
+        ctx.fillText('Space or 回転ボタンで再スタート', canvas.width / 2, canvas.height / 2 + 20);
+      }
+    }
+
+    function update(time = 0) {
+      // ゲームオーバーでも描画は続ける（メッセージ表示のため）
+      if (gameOver) {
+        drawBoard();
+        requestAnimationFrame(update);
+        return;
+      }
+
+      // 一時停止中は落下させず描画だけ
+      if (paused) {
+        drawBoard();
+        requestAnimationFrame(update);
+        return;
+      }
+
+      const delta = time - lastDropTime;
+      if (delta > dropInterval) {
+        if (!collision(0, 1, current)) {
+          currentY++;
+        } else {
+          merge();
+          clearLines();
+          newPiece();
+        }
+        lastDropTime = time;
+      }
+      drawBoard();
+      requestAnimationFrame(update);
+    }
+
+    // 共通の「操作」関数（キーボード・ボタン両方から呼ぶ）
+    function moveLeft() {
+      if (gameOver || paused || !current) return;
+      if (!collision(-1, 0, current)) currentX--;
+      drawBoard();
+    }
+    function moveRight() {
+      if (gameOver || paused || !current) return;
+      if (!collision(1, 0, current)) currentX++;
+      drawBoard();
+    }
+    function softDrop() {
+      if (gameOver || paused || !current) return;
+      if (!collision(0, 1, current)) {
+        currentY++;
+      } else {
+        merge();
+        clearLines();
+        newPiece();
+      }
+      drawBoard();
+    }
+    function rotatePieceOrRestart() {
+      // ゲームオーバー中はリスタート
+      if (gameOver) {
+        resetGame();
+        newPiece();
+        return;
+      }
+      if (paused || !current) return;
+      const rotated = rotate(padToSquare(current));
+      if (!collision(0, 0, rotated)) {
+        current = trimMatrix(rotated);
+      }
+      drawBoard();
+    }
+    function togglePause() {
+      if (gameOver) return;
+      paused = !paused;
+    }
+
+    // キーボード操作
+    document.addEventListener('keydown', (e) => {
+      // ゲームオーバー中：Spaceでリスタート
+      if (gameOver) {
+        if (e.key === ' ') {
+          resetGame();
+          newPiece();
+        }
+        return;
+      }
+
+      // ↑キーで一時停止/再開
+      if (e.key === 'ArrowUp') {
+        togglePause();
+        return;
+      }
+
+      // 一時停止中は他の操作を受け付けない
+      if (paused || !current) return;
+
+      switch (e.key) {
+        case 'ArrowLeft':
+          moveLeft();
+          break;
+        case 'ArrowRight':
+          moveRight();
+          break;
+        case 'ArrowDown':
+          softDrop();
+          break;
+        case ' ':
+          rotatePieceOrRestart();
+          break;
+      }
+    });
+
+    // スマホ用ボタン操作
+    function bindButton(id, handler) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const start = (ev) => {
+        ev.preventDefault();
+        handler();
+      };
+      el.addEventListener('touchstart', start, { passive: false });
+      el.addEventListener('click', start);
+    }
+
+    bindButton('btn-left', moveLeft);
+    bindButton('btn-right', moveRight);
+    bindButton('btn-down', softDrop);
+    bindButton('btn-rotate', rotatePieceOrRestart);
+    bindButton('btn-pause', togglePause);
+
+    // 回転用に正方行列にパディング
+    function padToSquare(matrix) {
+      const rows = matrix.length;
+      const cols = matrix[0].length;
+      const N = Math.max(rows, cols);
+      const result = [];
+      for (let r = 0; r < N; r++) {
+        result[r] = [];
+        for (let c = 0; c < N; c++) {
+          result[r][c] = (r < rows && c < cols) ? matrix[r][c] : 0;
+        }
+      }
+      return result;
+    }
+
+    // 余分な0行・0列を削る
+    function trimMatrix(matrix) {
+      let top = 0, bottom = matrix.length - 1;
+      let left = 0, right = matrix[0].length - 1;
+
+      // 上
+      while (top <= bottom && matrix[top].every(v => v === 0)) top++;
+      // 下
+      while (bottom >= top && matrix[bottom].every(v => v === 0)) bottom--;
+      // 左
+      while (left <= right && matrix.every(row => row[left] === 0)) left++;
+      // 右
+      while (right >= left && matrix.every(row => row[right] === 0)) right--;
+
+      const result = [];
+      for (let r = top; r <= bottom; r++) {
+        result.push(matrix[r].slice(left, right + 1));
+      }
+      return result;
+    }
+
+    // ゲーム開始
+    resetGame();
+    newPiece();
+    requestAnimationFrame(update);
+  </script>
+</body>
+</html>
